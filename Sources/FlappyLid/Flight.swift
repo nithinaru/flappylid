@@ -2,13 +2,13 @@ import Foundation
 
 // everything that turns lid movement into flying. no UI in here, so it's easy to test
 
-// A) a quick dip = one flap, faster dip = bigger flap
+// a quick dip = one flap, faster dip = bigger flap
 struct FlapDetector {
     enum Kick { case flap(Double), grow(Double) }   // upward speed to set, or to add
 
     var threshold = 60.0        // closing this fast (deg/s) counts as a flap
     let full = 260.0            // this fast = biggest flap
-    let small = 560.0, big = 900.0   // jump speeds, px/s
+    let small = 440.0, big = 780.0   // jump speeds, px/s
     let cooldown = 0.18
     let growFor = 0.12          // the flap fires right away, then grows while the dip's still speeding up
 
@@ -46,95 +46,119 @@ struct FlapDetector {
     }
 }
 
-// B) lid angle = height. the sensor only does whole degrees, so smooth the steps out
-struct Altitude {
-    var low = 55.0, high = 125.0
-    private(set) var value = 0.5        // 0 = bottom, 1 = top
-    private var mid = 0.5
+// the whole game: bird, pipes, score
+struct World {
+    static let w = 1512.0, floor = 800.0, x = 600.0, r = 38.0
+    static let pipeW = 132.0
+    static let easy = 3         // the first few gaps are huge, and the floor only bounces you
+    enum Phase { case ready, playing, dead }
+    enum Event { case flap, point, crash }
+    struct Pipe { var x, mid, gap: Double; var passed = false }
 
-    mutating func step(angle: Double, dt: Double) {
-        let goal = min(max((angle - low) / (high - low), 0), 1), k = 1 - exp(-dt / 0.035)
-        mid += (goal - mid) * k
-        value += (mid - value) * k
+    private(set) var phase = Phase.ready
+    private(set) var y = 400.0, vy = 0.0, tilt = 0.0
+    private(set) var pipes: [Pipe] = []
+    private(set) var score = 0, flaps = 0
+    private(set) var scroll = 0.0, time = 0.0, deadFor = 0.0, flash = 0.0
+    var best = 0
+    private var made = 0
+    let gravity = 1050.0, maxFall = 500.0    // floaty, lids are slower than thumbs
+
+    // 0 at the start, 1 by about 40 points
+    private var ramp: Double { min(Double(max(score - World.easy, 0)) / 37, 1) }
+    var speed: Double { 230 + 100 * ramp }
+
+    private mutating func start() {
+        phase = .playing; pipes = []; score = 0; made = 0; y = 400; vy = 0; tilt = 0; deadFor = 0
     }
-}
 
-// learns your range: open wide + hold, then tilt low + hold
-struct Calibration {
-    enum Phase { case open, low, done }
-    static let floor = 50.0     // the display can sleep if the lid goes much lower
-    private(set) var phase = Phase.open
-    private(set) var high = 125.0, low = 55.0
-    private(set) var hold = 0.0         // 0...1, how long you've been still
-    private var ref = 0.0, still = 0.0, age = 0.0
-
-    mutating func step(angle: Double, dt: Double) {
-        guard phase != .done else { return }
-        age += dt
-        if abs(angle - ref) > 1 { ref = angle; still = 0 }
-        let ready = phase == .open ? angle >= 90 && age > 1.5 : angle <= high - 25
-        still = ready ? still + dt : 0
-        hold = min(still / 1.2, 1)
-        guard hold >= 1 else { return }
-        if phase == .open { high = angle; phase = .low } else { low = max(angle, Calibration.floor); phase = .done }
-        still = 0; hold = 0; age = 0
-    }
-    mutating func skip(low: Double, high: Double) { self.low = low; self.high = high; phase = .done }
-}
-
-enum Mode: String { case flap = "FLAP", altitude = "ALTITUDE" }
-
-// plain test course. nothing kills you, it just counts hits so you can compare modes
-struct Course {
-    static let w = 1512.0, h = 800.0    // h = the floor, the readout sits under it
-    static let x = 520.0, r = 34.0
-    static let gateW = 110.0, gap = 360.0, spacing = 640.0, speed = 270.0
-    struct Gate { var x, mid: Double; var hit = false, counted = false }
-
-    private(set) var y = h / 2, vy = 0.0
-    private(set) var gates: [Gate] = []
-    private(set) var clean = 0, hits = 0, flash = 0.0
-    private(set) var started = false
-    let gravity = 1500.0, maxFall = 720.0
-
-    mutating func reset() { self = Course() }
-
-    mutating func step(_ dt: Double, mode: Mode, kicks: [FlapDetector.Kick], altitude: Double) {
-        flash = max(0, flash - dt * 4)
+    mutating func step(_ dt: Double, _ kicks: [FlapDetector.Kick]) -> [Event] {
+        var out: [Event] = []
+        time += dt; flash = max(0, flash - dt * 6)
         for k in kicks {
             switch k {
-            case .flap(let v): vy = v; started = true
-            case .grow(let v): vy += v
+            case .flap(let v):
+                if phase == .dead, deadFor < 0.7 { continue }   // so the crash wobble doesn't restart it
+                if phase != .playing { start() }
+                vy = v; flaps += 1; out.append(.flap)
+            case .grow(let v): if phase == .playing { vy += v }
             }
         }
-        if mode == .altitude {
-            started = true
-            y = Course.h - 50 - altitude * (Course.h - 100)
-        }
-        guard started else { return }
-        if mode == .flap {
-            vy = max(vy - gravity * dt, -maxFall)
-            y -= vy * dt
-            if y > Course.h - Course.r { y = Course.h - Course.r; vy = max(vy, 0) }
-            if y < Course.r { y = Course.r; vy = min(vy, 0) }
+        if phase == .ready { y = 400 + sin(time * 4) * 12; scroll += speed * dt; return out }
+
+        vy = max(vy - gravity * dt, -maxFall)
+        y -= vy * dt
+        if y < World.r { y = World.r; vy = min(vy, 0) }
+        let nose = min(max(-vy * 0.09, -24), phase == .dead ? 85 : 55)
+        tilt += (nose - tilt) * (1 - exp(-dt / 0.07))
+
+        if phase == .dead {
+            deadFor += dt
+            if y > World.floor - World.r { y = World.floor - World.r; vy = 0 }
+            return out
         }
 
-        if gates.isEmpty || gates.last!.x < Course.w - Course.spacing {
-            gates.append(Gate(x: Course.w + Course.gateW, mid: gates.isEmpty ? Course.h / 2 : .random(in: 230...(Course.h - 230))))
+        scroll += speed * dt
+        addPipes()
+        var hit = false
+        for i in pipes.indices {
+            pipes[i].x -= speed * dt
+            let p = pipes[i], dx = World.x - min(max(World.x, p.x - World.pipeW / 2), p.x + World.pipeW / 2)
+            let dy = min(max(0, y - (p.mid - p.gap / 2)), max(0, p.mid + p.gap / 2 - y))
+            if dx * dx + dy * dy < World.r * World.r { hit = true }
+            if !p.passed, p.x < World.x { pipes[i].passed = true; if !hit { score += 1; out.append(.point) } }
         }
-        for i in gates.indices {
-            gates[i].x -= Course.speed * dt
-            let g = gates[i]
-            // closest point on each half, so corners feel fair
-            let dx = Course.x - min(max(Course.x, g.x - Course.gateW / 2), g.x + Course.gateW / 2)
-            let top = g.mid - Course.gap / 2, bot = g.mid + Course.gap / 2
-            let dy = min(max(0, y - top), max(0, bot - y))
-            if !g.hit, dx * dx + dy * dy < Course.r * Course.r { gates[i].hit = true; hits += 1; flash = 1 }
-            if !g.counted, g.x + Course.gateW / 2 < Course.x - Course.r {
-                gates[i].counted = true
-                if !gates[i].hit { clean += 1 }
-            }
+        pipes.removeAll { $0.x < -World.pipeW * 2 }
+        if y > World.floor - World.r {
+            y = World.floor - World.r
+            if score < World.easy { vy = 560 } else { hit = true }
         }
-        gates.removeAll { $0.x < -Course.gateW }
+        if hit {
+            phase = .dead; flash = 1; vy = 420; out.append(.crash)
+            best = max(best, score)
+        }
+        return out
     }
+
+    private mutating func addPipes() {
+        guard pipes.isEmpty || pipes.last!.x < World.w + 160 - 620 else { return }
+        let first = made < World.easy
+        let gap = first ? 600 : 450 - 110 * ramp
+        var mid = first ? 400 + Double.random(in: -30...30) : Double.random(in: (gap / 2 + 70)...(World.floor - gap / 2 - 70))
+        // never ask for a jump you can't make in time
+        if let l = pipes.last { mid = min(max(mid, l.mid - 200), l.mid + 200) }
+        pipes.append(Pipe(x: World.w + 160, mid: mid, gap: gap))
+        made += 1
+    }
+
+    // for --shot
+    mutating func pose(score s: Int, y: Double, tilt: Double, pipes: [Pipe], dead: Bool = false, best: Int = 0) {
+        phase = dead ? .dead : .playing; score = s; self.y = y; self.tilt = tilt; self.pipes = pipes; self.best = best; scroll = 700
+    }
+}
+
+// F1. stage text moves on by itself, for a one-take phone video
+struct Film {
+    static let stages: [(title: String, line: String)] = [
+        ("THE LID", "WATCH THE NUMBER"), ("FLAP", "ONE DIP = ONE FLAP"), ("FLY", "NO KEYBOARD. JUST THE LID."), ("HIGH SCORE", ""),
+    ]
+    static let badge = "THE LID IS THE CONTROLLER"
+    private(set) var stage = 0, age = 0.0
+    private var lo = 999.0, hi = -999.0
+    private let flaps0: Int
+    init(flaps: Int) { flaps0 = flaps }
+
+    mutating func step(_ dt: Double, angle: Double, _ w: World) {
+        age += dt
+        lo = min(lo, angle); hi = max(hi, angle)
+        let done: Bool
+        switch stage {
+        case 0: done = age > 1 && (hi - lo > 20 || w.flaps > flaps0)
+        case 1: done = w.flaps - flaps0 >= 3 && age > 1
+        case 2: done = w.phase == .playing && w.score >= 3 && age > 1
+        default: done = false
+        }
+        if done { stage += 1; age = 0 }
+    }
+    mutating func jump(_ i: Int) { stage = i; age = 9 }
 }

@@ -6,7 +6,7 @@ enum Main {
     @MainActor static func main() {
         let a = CommandLine.arguments
         if let i = a.firstIndex(of: "--shot"), a.count > i + 1 {
-            exit(Shot.run(a[i + 1], a.count > i + 2 ? a[i + 2] : "flap") ? 0 : 1)
+            exit(Shot.run(a[i + 1], a.count > i + 2 ? a[i + 2] : "ready") ? 0 : 1)
         }
         FlappyLidApp.main()
     }
