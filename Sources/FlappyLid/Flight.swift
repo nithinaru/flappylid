@@ -8,7 +8,7 @@ struct FlapDetector {
 
     var threshold = 60.0        // closing this fast (deg/s) counts as a flap
     let full = 260.0            // this fast = biggest flap
-    let small = 440.0, big = 780.0   // jump speeds, px/s
+    let small = 480.0, big = 660.0   // jump speeds, px/s. short hops so you keep flapping
     let cooldown = 0.18
     let growFor = 0.12          // the flap fires right away, then grows while the dip's still speeding up
 
@@ -62,7 +62,7 @@ struct World {
     private(set) var scroll = 0.0, time = 0.0, deadFor = 0.0, flash = 0.0
     var best = 0
     private var made = 0
-    let gravity = 1050.0, maxFall = 500.0    // floaty, lids are slower than thumbs
+    let gravity = 1700.0, maxFall = 750.0    // heavy like the real thing, but not brutal
 
     // 0 at the start, 1 by about 40 points
     private var ramp: Double { min(Double(max(score - World.easy, 0)) / 37, 1) }
